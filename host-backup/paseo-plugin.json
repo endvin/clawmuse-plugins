@@ -1,0 +1,13 @@
+{
+  "id": "clawmuse-host-backup",
+  "name": "Host backup and restore",
+  "description": "Save ClawMuse sessions, host settings, and registered projects to a local snapshot and restore them while the host service is stopped.",
+  "translations": {
+    "zh-CN": {
+      "name": "主机备份与恢复",
+      "description": "把 ClawMuse 会话、主机配置和已登记项目保存到同一份本地快照，支持停机恢复。"
+    }
+  },
+  "setupScreen": "backup",
+  "requirements": { "paseo": ">=1.6.1-beta.5" }
+}

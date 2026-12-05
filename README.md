@@ -3,6 +3,7 @@
 这里发布可独立安装和更新的 ClawMuse 官方插件源码。安装与更新均由用户确认；不需要重装 App 或重启 daemon。
 
 - [设备预览（预览版）](device-preview/README.md)：在工作区右侧查看和操作 daemon 主机上的 iOS、Android 模拟器。SDK 由主机提供，手机远程使用。
+- [主机备份与恢复](host-backup/OVERVIEW.zh-CN.md)：在所选主机上备份会话、配置与项目，支持停机恢复。
 - [官网使用说明](https://clawmuse.com/zh/plugins/#device-preview)
 
 插件在主机上以当前用户权限运行。请先阅读环境要求、原生组件下载、验证状态和第三方声明。真实模拟器采集、输入及远程性能仍待手动验证；此版本不代表原生实测通过。
