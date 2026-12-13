@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const ScheduledJobSchema = z.object({
@@ -23,6 +23,12 @@ export const listScheduledRpc = defineRpc({
   name: "auto-resume.list",
   input: z.object({}),
   output: z.object({ jobs: z.array(ScheduledJobSchema) }),
+});
+
+export const scheduledJobsSubscription = defineSubscription({
+  name: "auto-resume.jobs.watch",
+  input: z.object({}),
+  event: z.object({ jobs: z.array(ScheduledJobSchema) }),
 });
 
 export const setEnabledRpc = defineRpc({

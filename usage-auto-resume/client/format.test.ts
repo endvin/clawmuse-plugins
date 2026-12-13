@@ -3,10 +3,12 @@ import { test } from "node:test";
 import type { DiscoveredProvider, ScheduledJob } from "../shared/rpc";
 import {
   bulkAction,
+  dayAndClockLabel,
   dayChoices,
   dayLabel,
   dayOffset,
   groupByDay,
+  noticeReasonLabel,
   placeLabel,
   providerHint,
   providerLabel,
@@ -234,4 +236,24 @@ test("queue reasons translate known codes and retain legacy or future text", () 
   for (const reason of ["已暂停补充队列。", "Saved. Resume to continue.", "future-reason-code"]) {
     assert.equal(reasonLabel(t, reason), reason);
   }
+});
+
+test("multi-day countdowns format days and hours cleanly for weekly limits", () => {
+  assert.equal(
+    relativeLabel(t, new Date(now + (5 * 24 + 9) * 3_600_000).toISOString(), now),
+    "in 5d 9h",
+  );
+  assert.equal(relativeLabel(t, new Date(now + 5 * 24 * 3_600_000).toISOString(), now), "in 5d");
+  assert.equal(dayAndClockLabel(t, new Date(2026, 9, 6, 18, 53).toISOString(), now), "Today 18:53");
+  assert.equal(
+    dayAndClockLabel(t, new Date(2026, 9, 9, 4, 13).toISOString(), now),
+    "Fri, Oct 9 04:13",
+  );
+});
+
+test("notice reasons map known codes and fall back safely", () => {
+  assert.equal(noticeReasonLabel(t, "new-turn"), t("noticeReasonNewTurn"));
+  assert.equal(noticeReasonLabel(t, "delivery-failed"), t("noticeReasonDeliveryFailed"));
+  assert.equal(noticeReasonLabel(t, null), t("noticeReasonUnknown"));
+  assert.equal(noticeReasonLabel(t, "future-code"), t("noticeReasonUnknown"));
 });

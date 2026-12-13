@@ -6,10 +6,21 @@ import { afterEach, beforeEach, test } from "node:test";
 import type { PaseoAgent } from "@getpaseo/client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycleEvents, PluginTurnOutcome } from "@getpaseo/plugin/server";
-import { CONTINUE_PROMPT, createResumer, type ResumerApi } from "./resumer";
+import {
+  CONTINUE_PROMPT,
+  createResumer,
+  type ResumeNotification,
+  type ResumerApi,
+} from "./resumer";
 import { createJobStore, type JobStore } from "./store";
 import { createQueueStore } from "./queue-store";
 import { QueueSchema } from "../shared/rpc";
+import {
+  RESUME_NOTICE_KIND,
+  RESUME_NOTICE_VERSION,
+  ResumeNoticeDataSchema,
+  type ResumeNoticeData,
+} from "../shared/timeline";
 import { DEFAULT_PROVIDER_SETTINGS, type ProviderSettings } from "../shared/settings";
 import { accountEmail } from "./usage";
 import {
@@ -86,11 +97,21 @@ interface FakeOptions {
   claudeConfigDir?: string;
   claudeAliasEnv?: Record<string, string>;
   readSettings?: () => Promise<ProviderSettings | null>;
+  appendError?: Error;
+  omitTimelineAppend?: boolean;
+  sendError?: Error;
 }
 
 /** Daemon stand-in: agent snapshots by ID, recorded sends, and no way to create agents. */
 function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOptions = {}) {
   const sent: Array<{ agentId: string; text: string }> = [];
+  const notices: Array<{
+    agentId: string;
+    id: string;
+    kind: string;
+    version: number;
+    data: ResumeNoticeData;
+  }> = [];
   const listCalls: Array<{ filter?: { statuses?: string[]; includeBackground?: boolean } }> = [];
   let usageReads = 0;
   const snapshot = (agentId: string, agent: Partial<PaseoAgent>) =>
@@ -130,6 +151,7 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
           return agent ? { agent: snapshot(agentId, agent), project: null } : null;
         },
         send: async (text: string) => {
+          if (options.sendError) throw options.sendError;
           sent.push({ agentId, text });
         },
         timeline: {
@@ -140,6 +162,27 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
               seqStart,
             })),
           }),
+          ...(options.omitTimelineAppend
+            ? {}
+            : {
+                append: async (item: {
+                  type: "plugin";
+                  id: string;
+                  kind: string;
+                  version: number;
+                  data: ResumeNoticeData;
+                }) => {
+                  if (options.appendError) throw options.appendError;
+                  notices.push({
+                    agentId,
+                    id: item.id,
+                    kind: item.kind,
+                    version: item.version,
+                    data: ResumeNoticeDataSchema.parse(item.data),
+                  });
+                  return { seq: notices.length, epoch: "e1" };
+                },
+              }),
         },
       }),
       create: () => {
@@ -217,7 +260,7 @@ function fakePaseo(agents: Map<string, Partial<PaseoAgent>>, options: FakeOption
         windows,
       };
     });
-  return { api, sent, listCalls, readSubscription, usageReads: () => usageReads };
+  return { api, sent, notices, listCalls, readSubscription, usageReads: () => usageReads };
 }
 
 function turnEnded(
@@ -2351,4 +2394,222 @@ test("legacy queue text remains accepted in RPC responses", () => {
     });
     assert.equal(queue.reason, reason);
   }
+});
+
+test("limit stops publish and update an inline timeline notice through pause, reschedule, and continue", async () => {
+  const agents = new Map<string, Partial<PaseoAgent>>([
+    ["agy-1", { provider: "antigravity", title: "ROI 测算", status: "error" }],
+  ]);
+  const { api, sent, notices, readSubscription } = fakePaseo(agents);
+  const notifications: ResumeNotification[] = [];
+  let changeCount = 0;
+  const resumer = createResumer({
+    store,
+    now: () => clock,
+    readSubscription,
+    onJobsChanged: () => {
+      changeCount += 1;
+    },
+    notify: (input) => {
+      notifications.push(input);
+    },
+  });
+  await resumer.attach(api);
+
+  await resumer.onTurnEnded(
+    turnEnded(
+      "agy-1",
+      "antigravity",
+      failed(
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 7m19s.",
+      ),
+    ),
+    api,
+  );
+
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]!.kind, RESUME_NOTICE_KIND);
+  assert.equal(notices[0]!.version, RESUME_NOTICE_VERSION);
+  assert.equal(notices[0]!.data.status, "scheduled");
+  assert.equal(notices[0]!.data.resetAt, new Date(START.getTime() + 439_000).toISOString());
+  assert.equal(
+    notices[0]!.data.dueAt,
+    new Date(START.getTime() + 439_000 + 2 * MINUTE).toISOString(),
+  );
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0]!.agentId, "agy-1");
+  assert.ok(changeCount >= 1);
+
+  const firstId = notices[0]!.id;
+  const dueAt = notices[0]!.data.dueAt!;
+
+  // Pause and re-enable update the same card in place.
+  assert.equal(await resumer.setEnabled("agy-1", dueAt, false), true);
+  assert.equal(notices.at(-1)!.id, firstId);
+  assert.equal(notices.at(-1)!.data.status, "paused");
+
+  assert.equal(await resumer.setEnabled("agy-1", dueAt, true), true);
+  assert.equal(notices.at(-1)!.id, firstId);
+  assert.equal(notices.at(-1)!.data.status, "scheduled");
+
+  // Rescheduling updates the same card in place with the new due time.
+  const bumpedDueAt = new Date(Date.parse(dueAt) + 10 * MINUTE).toISOString();
+  const moved = await resumer.reschedule("agy-1", dueAt, bumpedDueAt);
+  assert.deepEqual(moved, { changed: true, dueAt: bumpedDueAt });
+  assert.equal(notices.at(-1)!.id, firstId);
+  assert.equal(notices.at(-1)!.data.dueAt, bumpedDueAt);
+
+  // Advancing past the bumped due time sends continue and transitions continuing -> continued.
+  advance(20 * MINUTE);
+  await resumer.tick();
+  assert.equal(sent.length, 1);
+  const statuses = notices.slice(-2).map((entry) => [entry.id, entry.data.status]);
+  assert.deepEqual(statuses, [
+    [firstId, "continuing"],
+    [firstId, "continued"],
+  ]);
+
+  // Normal completion after auto-continue must not overwrite the historical continued card.
+  const countBeforeFinish = notices.length;
+  await resumer.onTurnEnded(
+    turnEnded("agy-1", "antigravity", { kind: "completed" }, [
+      { type: "user_message", text: CONTINUE_PROMPT },
+      { type: "assistant_message", text: "Done." },
+    ]),
+    api,
+  );
+  assert.equal(notices.length, countBeforeFinish);
+
+  // A subsequent weekly limit stop gets a fresh card id so the prior record stays intact.
+  await resumer.onTurnEnded(
+    turnEnded("agy-1", "antigravity", failed("⚠ Individual quota reached. Resets in 5d9h.")),
+    api,
+  );
+  assert.equal(notices.length, countBeforeFinish + 1);
+  assert.notEqual(notices.at(-1)!.id, firstId);
+  assert.equal(notices.at(-1)!.data.status, "scheduled");
+  assert.equal(
+    notices.at(-1)!.data.resetAt,
+    new Date(clock.getTime() + (5 * 24 + 9) * 3_600_000).toISOString(),
+  );
+});
+
+test("manual turn, skipped due time, and delivery failure update the timeline notice accurately", async () => {
+  const agents = new Map<string, Partial<PaseoAgent>>([
+    ["a1", { provider: "antigravity", status: "error" }],
+    ["a2", { provider: "antigravity", status: "error" }],
+  ]);
+  const { api, notices, readSubscription } = fakePaseo(agents);
+  const resumer = createResumer({ store, now: () => clock, readSubscription });
+  await resumer.attach(api);
+
+  await resumer.onTurnEnded(
+    turnEnded("a1", "antigravity", failed("Individual quota reached. Resets in 10m.")),
+    api,
+  );
+  const a1NoticeId = notices.find((entry) => entry.agentId === "a1")!.id;
+  await resumer.onTurnStarted("a1", "turn-manual", api);
+  assert.deepEqual(
+    notices
+      .filter((entry) => entry.agentId === "a1")
+      .map((entry) => [entry.id, entry.data.status, entry.data.reason]),
+    [
+      [a1NoticeId, "scheduled", null],
+      [a1NoticeId, "canceled", "new-turn"],
+    ],
+  );
+
+  await resumer.onTurnEnded(
+    turnEnded("a2", "antigravity", failed("Individual quota reached. Resets in 10m.")),
+    api,
+  );
+  const a2Scheduled = notices.find((entry) => entry.agentId === "a2")!;
+  await resumer.setEnabled("a2", a2Scheduled.data.dueAt!, false);
+  advance(15 * MINUTE);
+  await resumer.tick();
+  assert.deepEqual(
+    notices.filter((entry) => entry.agentId === "a2").map((entry) => [entry.id, entry.data.status]),
+    [
+      [a2Scheduled.id, "scheduled"],
+      [a2Scheduled.id, "paused"],
+      [a2Scheduled.id, "skipped"],
+    ],
+  );
+
+  // Delivery failure marks the card stopped with delivery-failed and notifies.
+  const notifications: ResumeNotification[] = [];
+  const failing = fakePaseo(
+    new Map<string, Partial<PaseoAgent>>([["a3", { provider: "antigravity", title: "Task 3" }]]),
+    { sendError: new Error("socket closed") },
+  );
+  const failResumer = createResumer({
+    store: createJobStore(join(dir, "jobs-fail.json")),
+    now: () => clock,
+    readSubscription: failing.readSubscription,
+    notify: (input) => {
+      notifications.push(input);
+    },
+  });
+  await failResumer.attach(failing.api);
+  await failResumer.onTurnEnded(
+    turnEnded("a3", "antigravity", failed("Individual quota reached. Resets in 5m.")),
+    failing.api,
+  );
+  advance(10 * MINUTE);
+  await failResumer.tick();
+  assert.equal(failing.notices.at(-1)!.data.status, "stopped");
+  assert.equal(failing.notices.at(-1)!.data.reason, "delivery-failed");
+  assert.equal(notifications.length, 2);
+});
+
+test("missing or failing timeline.append never breaks scheduling or delivery, and startup scan recovers idle Antigravity notices", async () => {
+  const agents = new Map<string, Partial<PaseoAgent>>([
+    ["agy-idle", { provider: "antigravity", status: "idle", updatedAt: START.toISOString() }],
+  ]);
+  const timelines: Record<string, AgentTimelineItem[]> = {
+    "agy-idle": [
+      { type: "user_message", text: "Continue" },
+      {
+        type: "assistant_message",
+        text: "⚠ Individual quota reached. Resets in 8m.",
+      },
+    ],
+  };
+  const notifications: ResumeNotification[] = [];
+  const { api, sent, notices, readSubscription } = fakePaseo(agents, { timelines });
+  const resumer = createResumer({
+    store,
+    now: () => clock,
+    readSubscription,
+    notify: (input) => {
+      notifications.push(input);
+    },
+  });
+  await resumer.attach(api);
+  // Historical startup scan publishes the timeline card without spamming a push notification.
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]!.data.status, "scheduled");
+  assert.equal(notifications.length, 0);
+
+  // Older daemon without timeline.append or rejecting append still schedules and delivers cleanly.
+  for (const mode of [{ omitTimelineAppend: true }, { appendError: new Error("unsupported") }]) {
+    const legacyAgents = new Map<string, Partial<PaseoAgent>>([
+      ["legacy-1", { provider: "antigravity", status: "error" }],
+    ]);
+    const legacy = fakePaseo(legacyAgents, mode);
+    const legacyResumer = createResumer({
+      store: createJobStore(join(dir, `jobs-${Math.random()}.json`)),
+      now: () => clock,
+      readSubscription: legacy.readSubscription,
+    });
+    await legacyResumer.attach(legacy.api);
+    await legacyResumer.onTurnEnded(
+      turnEnded("legacy-1", "antigravity", failed("Individual quota reached. Resets in 5m.")),
+      legacy.api,
+    );
+    advance(10 * MINUTE);
+    await legacyResumer.tick();
+    assert.equal(legacy.sent.length, 1);
+  }
+  assert.equal(sent.length, 0);
 });

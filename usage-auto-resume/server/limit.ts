@@ -11,6 +11,7 @@ const LIMIT_PATTERNS = [
   /usage_limit_(?:reached|exceeded)/i,
   /rate_limit_(?:exceeded|error)/i,
   /quota (?:has been )?(?:reached|exceeded|exhausted)/i,
+  /exhausted (?:your )?(?:quota|capacity)/i,
   /resource[_ ]exhausted/i,
   /too many requests/i,
 ];
@@ -149,11 +150,17 @@ const UNIT_MS: Record<string, number> = {
   hrs: 3_600_000,
   hour: 3_600_000,
   hours: 3_600_000,
+  d: 86_400_000,
   day: 86_400_000,
   days: 86_400_000,
+  w: 7 * 86_400_000,
+  wk: 7 * 86_400_000,
+  wks: 7 * 86_400_000,
+  week: 7 * 86_400_000,
+  weeks: 7 * 86_400_000,
 };
 
-const UNIT = "(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|[smh])";
+const UNIT = "(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|[smhdw])";
 
 /** Extracts the renewal instant from a limit notice. */
 export function parseResetAt(text: string, observedAt: Date): Date | null {

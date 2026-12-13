@@ -6,6 +6,7 @@ import type {
   ScheduledJob,
 } from "../shared/rpc";
 import { QueueReasonSchema } from "../shared/rpc";
+import { ResumeNoticeReasonSchema, type ResumeNoticeReason } from "../shared/timeline";
 import { rescheduleWindow } from "../shared/schedule";
 import { messages } from "./messages";
 
@@ -55,9 +56,14 @@ export function relativeLabel(t: T, iso: string, now: number): string {
   const minutes = Math.ceil((Date.parse(iso) - now) / 60_000);
   if (minutes <= 0) return t("timeNow");
   if (minutes < 60) return t("timeInMinutes", { minutes });
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  return rest ? t("timeInHoursMinutes", { hours, minutes: rest }) : t("timeInHours", { hours });
+  if (minutes < 24 * 60) {
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return rest ? t("timeInHoursMinutes", { hours, minutes: rest }) : t("timeInHours", { hours });
+  }
+  const days = Math.floor(minutes / (24 * 60));
+  const hours = Math.floor((minutes % (24 * 60)) / 60);
+  return hours ? t("timeInDaysHours", { days, hours }) : t("timeInDays", { days });
 }
 
 function startOfDay(time: number): number {
@@ -75,11 +81,17 @@ export function dayLabel(t: T, iso: string, now: number): string {
   const days = dayOffset(iso, now);
   if (days <= 0) return t("dayToday");
   if (days === 1) return t("dayTomorrow");
-  return new Date(iso).toLocaleDateString("en-US", {
+  const locale = t("dateLocale");
+  return new Date(iso).toLocaleDateString(locale || "en-US", {
     weekday: "short",
     month: "short",
     day: "numeric",
   });
+}
+
+/** Readable day + 24h clock for inline notices, e.g. "今天 17:42" or "Fri, Oct 9 04:13". */
+export function dayAndClockLabel(t: T, iso: string, now: number): string {
+  return t("dayAndClock", { day: dayLabel(t, iso, now), time: clockLabel(iso) });
 }
 
 export interface DayGroup {
@@ -264,4 +276,23 @@ const REASON_KEYS = {
 export function reasonLabel(t: T, reason: string): string {
   const parsed = QueueReasonSchema.safeParse(reason);
   return parsed.success ? t(REASON_KEYS[parsed.data]) : reason;
+}
+
+const NOTICE_REASON_KEYS = {
+  "new-turn": "noticeReasonNewTurn",
+  "provider-off": "noticeReasonProviderOff",
+  "provider-unsupported": "noticeReasonProviderUnsupported",
+  "account-changed": "noticeReasonAccountChanged",
+  "model-changed": "noticeReasonModelChanged",
+  "agent-changed": "noticeReasonAgentChanged",
+  "max-attempts": "noticeReasonMaxAttempts",
+  "retries-exhausted": "noticeReasonRetriesExhausted",
+  "delivery-failed": "noticeReasonDeliveryFailed",
+  interrupted: "noticeReasonInterrupted",
+} as const satisfies Record<ResumeNoticeReason, Parameters<T>[0]>;
+
+export function noticeReasonLabel(t: T, reason: string | null): string {
+  if (!reason) return t("noticeReasonUnknown");
+  const parsed = ResumeNoticeReasonSchema.safeParse(reason);
+  return parsed.success ? t(NOTICE_REASON_KEYS[parsed.data]) : t("noticeReasonUnknown");
 }

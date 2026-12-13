@@ -16,6 +16,8 @@ const JobSchema = z.object({
   attempts: z.number().int().nonnegative(),
   state: z.enum(["pending", "sending", "sent"]),
   messageId: z.string().optional(),
+  /** Stable plugin timeline item ID for the in-conversation status card. */
+  noticeId: z.string().optional(),
   /** Unchecked in the Auto Resume screen: the due time passes without a continue. */
   enabled: z.boolean().default(true),
   /** Continues sent in a row while the agent's usage windows were not used up. */

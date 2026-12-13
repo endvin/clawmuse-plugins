@@ -345,3 +345,41 @@ test("discussion of limits is not a limit stop", () => {
     null,
   );
 });
+
+test("Antigravity quota notice parses minutes, seconds, days, and weeks", () => {
+  const shortNotice =
+    "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 7m19s.";
+  assert.deepEqual(detectLimitStop(failed(shortNotice), [prompt], observedAt), {
+    resetAt: new Date(observedAt.getTime() + (7 * 60 + 19) * 1_000),
+  });
+  assert.deepEqual(
+    detectLimitStop(
+      completed,
+      [prompt, { type: "assistant_message", text: shortNotice }],
+      observedAt,
+    ),
+    { resetAt: new Date(observedAt.getTime() + (7 * 60 + 19) * 1_000) },
+  );
+
+  const weeklyCompact =
+    "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 5d9h.";
+  assert.deepEqual(detectLimitStop(failed(weeklyCompact), [prompt], observedAt), {
+    resetAt: new Date(observedAt.getTime() + (5 * 24 + 9) * 3_600_000),
+  });
+
+  const weeklySpaced = "Weekly quota reached. Resets in 5d 9h 10m.";
+  assert.deepEqual(detectLimitStop(failed(weeklySpaced), [prompt], observedAt), {
+    resetAt: new Date(observedAt.getTime() + ((5 * 24 + 9) * 60 + 10) * 60_000),
+  });
+
+  const weekUnit = "Individual quota reached. Try again in 1w 2d.";
+  assert.deepEqual(detectLimitStop(failed(weekUnit), [prompt], observedAt), {
+    resetAt: new Date(observedAt.getTime() + 9 * 86_400_000),
+  });
+
+  const capacityNotice =
+    "You have exhausted your capacity on this model. Your quota will reset after 4h32m10s.";
+  assert.deepEqual(detectLimitStop(failed(capacityNotice), [prompt], observedAt), {
+    resetAt: new Date(observedAt.getTime() + (4 * 3_600 + 32 * 60 + 10) * 1_000),
+  });
+});

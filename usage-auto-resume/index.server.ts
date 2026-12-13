@@ -12,8 +12,10 @@ import {
   removeQueuedMessageRpc,
   rescheduleRpc,
   resumeQueueRpc,
+  scheduledJobsSubscription,
   setAllEnabledRpc,
   setEnabledRpc,
+  type ScheduledJob,
 } from "./shared/rpc";
 import { providerSettings } from "./shared/settings";
 
@@ -21,6 +23,34 @@ const TICK_MS = 30_000;
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(providerSettings);
+  const watchers = new Set<{
+    push: (event: { jobs: ScheduledJob[] }) => Promise<void>;
+    paseo: Parameters<typeof discoverProviders>[0] & {
+      agents: Parameters<ReturnType<typeof createResumer>["attach"]>[0]["agents"];
+    };
+  }>();
+  let broadcastQueued = false;
+  let broadcastRunning = false;
+  const broadcastJobs = async () => {
+    if (broadcastRunning) {
+      broadcastQueued = true;
+      return;
+    }
+    broadcastRunning = true;
+    try {
+      do {
+        broadcastQueued = false;
+        const active = [...watchers];
+        if (!active.length) break;
+        const jobs = await resumer.listScheduled(active[0]!.paseo);
+        await Promise.allSettled(active.map((watcher) => watcher.push({ jobs })));
+      } while (broadcastQueued);
+    } catch (error) {
+      console.error("[usage-auto-resume] could not push scheduled jobs update", String(error));
+    } finally {
+      broadcastRunning = false;
+    }
+  };
   const resumer = createResumer({
     store: createJobStore(),
     queueStore: createQueueStore(),
@@ -32,6 +62,20 @@ export default function contribute(server: PluginServerContext) {
         current.error,
       );
       return null;
+    },
+    onJobsChanged: () => {
+      if (watchers.size > 0) void broadcastJobs();
+    },
+    notify: async ({ title, body, key, agentId }) => {
+      const send = server.notifications?.send;
+      if (typeof send !== "function") return;
+      await send({
+        title,
+        body,
+        key,
+        open: { type: "agent", agentId },
+        data: { agentId },
+      });
     },
   });
   const report = (error: unknown) =>
@@ -65,6 +109,22 @@ export default function contribute(server: PluginServerContext) {
   server.handle(listScheduledRpc, async (_input, { paseo }) => {
     void resumer.attach(paseo);
     return { jobs: await resumer.listScheduled(paseo) };
+  });
+  server.handle(scheduledJobsSubscription, (_input, { paseo, push, signal }) => {
+    void resumer.attach(paseo);
+    const watcher = { push, paseo };
+    watchers.add(watcher);
+    signal.addEventListener(
+      "abort",
+      () => {
+        watchers.delete(watcher);
+      },
+      { once: true },
+    );
+    void resumer
+      .listScheduled(paseo)
+      .then((jobs) => (signal.aborted ? undefined : push({ jobs })))
+      .catch(report);
   });
   server.handle(listProvidersRpc, async (_input, { paseo }) => {
     void resumer.attach(paseo);
@@ -108,6 +168,7 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     clearInterval(timer);
+    watchers.clear();
     for (const stop of stops) stop();
   };
 }
