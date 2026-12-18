@@ -9,8 +9,13 @@ import { captureLaunch, createSubscriptionReader } from "./subscription";
 import { createClaudeCredentialReader } from "./claude-credentials";
 import { createResumer, CONTINUE_PROMPT, type ResumerApi } from "./resumer";
 import { createJobStore } from "./store";
-import type { PluginLifecycleEvents } from "@getpaseo/plugin/server";
+import type { TurnEnded } from "./resumer";
 
+const readClaudeAccount = async () => ({
+  accountUuid: "fixture-account",
+  emailAddress: "fixture@example.invalid",
+  organizationUuid: "fixture-org",
+});
 const NOW = new Date("2026-10-20T00:00:00Z");
 const authEnv = Object.fromEntries(
   [
@@ -52,15 +57,8 @@ test("a macOS Claude subscription reaches account and usage verification", async
         credentialReads++;
         return { accessToken: "fixture-token", expiresAt: NOW.getTime() + 3_600_000 };
       },
-      fetch: async (url: Parameters<typeof fetch>[0]) =>
-        Response.json(
-          String(url).endsWith("/profile")
-            ? {
-                account: { uuid: "fixture-account", email: "fixture@example.invalid" },
-                organization: { uuid: "fixture-org" },
-              }
-            : { five_hour: { utilization: 10, resets_at: "2026-10-20T05:00:00Z" } },
-        ),
+      readClaudeAccount,
+      claude: async () => ({ five_hour: { utilization: 10, resets_at: "2026-10-20T05:00:00Z" } }),
     };
     const result = await createSubscriptionReader(options)(api, agent, "claude", NOW);
     assert.equal(result.auth, "subscription");
@@ -131,23 +129,16 @@ for (const plan of ["pro", "max", "team"])
             orgId: "fixture-org",
             email: "fixture@example.invalid",
           }),
-        fetch: async (url, options) => {
-          assert.equal(
-            (options?.headers as Record<string, string>).Authorization,
-            "Bearer keychain-fixture-token",
-          );
-          if (String(url).endsWith("/profile"))
-            return Response.json({
-              account: { uuid: "fixture-account", email: "fixture@example.invalid" },
-              organization: { uuid: "fixture-org" },
-            });
+        readClaudeAccount,
+        claude: async (_binary, options) => {
+          assert.equal(options.env.CLAUDE_CONFIG_DIR, home);
           reads++;
-          return Response.json({
+          return {
             [window === "five" ? "five_hour" : "seven_day"]: {
               utilization: ready ? 10 : 100,
               resets_at: new Date(reset).toISOString(),
             },
-          });
+          };
         },
       });
       const nativeAgent = {
@@ -187,6 +178,8 @@ for (const plan of ["pro", "max", "team"])
           provider: "claude",
           workspaceId: null,
           parentAgentId: null,
+          background: false,
+          metadata: {},
           cwd: "/tmp",
           title: null,
         },
@@ -198,7 +191,7 @@ for (const plan of ["pro", "max", "team"])
             text: `You've hit your limit. Resets at ${new Date(reset).toISOString()}`,
           },
         ],
-      } as PluginLifecycleEvents["agent.turn_ended"];
+      } as TurnEnded;
       await resumer.onTurnEnded(event, host);
       assert.equal(reads, 0);
       assert.equal((await store.list())[0]?.dueAt, new Date(due).toISOString());
@@ -263,13 +256,13 @@ for (const failure of [
           orgId: "fixture-org",
           email: "fixture@example.invalid",
         }),
-      fetch: async (url) => {
+      readClaudeAccount: async () => {
         requests++;
-        assert.ok(String(url).endsWith("/profile"), "must not fetch usage for a different profile");
-        return Response.json({
-          account: { uuid: "other-account", email: "other@example.invalid" },
-          organization: { uuid: "other-org" },
-        });
+        return {
+          accountUuid: "other-account",
+          emailAddress: "other@example.invalid",
+          organizationUuid: "other-org",
+        };
       },
     });
     const result = await read(api, agent, "claude", NOW);
@@ -308,6 +301,8 @@ for (const failure of [
           provider: "claude",
           workspaceId: null,
           parentAgentId: null,
+          background: false,
+          metadata: {},
           cwd: "/tmp",
           title: null,
         },
@@ -348,20 +343,8 @@ test("macOS: a locked Keychain can use the matching profile's fallback file", as
         orgId: "fixture-org",
         email: "fixture@example.invalid",
       }),
-    fetch: async (url, options) => {
-      assert.equal(
-        (options?.headers as Record<string, string>).Authorization,
-        "Bearer fallback-fixture",
-      );
-      return Response.json(
-        String(url).endsWith("/profile")
-          ? {
-              account: { uuid: "fixture-account", email: "fixture@example.invalid" },
-              organization: { uuid: "fixture-org" },
-            }
-          : { five_hour: { utilization: 10 } },
-      );
-    },
+    readClaudeAccount,
+    claude: async () => ({ five_hour: { utilization: 10 } }),
   });
   const selected = {
     config: {

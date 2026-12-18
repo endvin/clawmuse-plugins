@@ -113,6 +113,8 @@ export function createSubscriptionReader(
       options: { cwd: string; env: NodeJS.ProcessEnv },
     ) => Promise<{ account: unknown; config: unknown }>;
     fetch?: typeof fetch;
+    claude?: typeof claudePlanUsage;
+    readClaudeAccount?: typeof claudeAccount;
     readClaudeCredentials?: ClaudeCredentialReader;
   } = {},
 ): SubscriptionReader {
@@ -231,26 +233,22 @@ export function createSubscriptionReader(
       if (status.authMethod !== "claude.ai" || status.apiProvider !== "firstParty") {
         return status.loggedIn === true ? apiCheck : unknownCheck();
       }
-      if (!status.subscriptionType || !status.orgId || !status.email || !model)
+      const email = string(status.email);
+      const orgId = string(status.orgId);
+      if (status.loggedIn !== true || !status.subscriptionType || !orgId || !email || !model)
         return unknownCheck();
       const credentials = await readClaudeCredentials(env);
       if (!credentials?.accessToken || (credentials.expiresAt ?? 0) <= at.getTime())
         return unknownCheck();
-      const token = credentials.accessToken;
-      const headers = {
-        Authorization: `Bearer ${token}`,
-        "anthropic-beta": "oauth-2025-04-20",
-        Accept: "application/json",
-      };
-      const profile = await json("https://api.anthropic.com/api/oauth/profile", headers);
-      const account = record(profile.account),
-        organization = record(profile.organization);
-      if (!account.uuid || account.email !== status.email || organization.uuid !== status.orgId)
+      // Keep the same UUID-based identity for reservations written before CLI usage checks.
+      const account = await (deps.readClaudeAccount ?? claudeAccount)(env);
+      const uuid = string(account.accountUuid);
+      if (!uuid || account.emailAddress !== email || account.organizationUuid !== orgId)
         return unknownCheck();
-      verifiedIdentity = hash(source, account.uuid, organization.uuid, model);
+      verifiedIdentity = hash(source, uuid, orgId, model);
       if (mode === "identity")
         return { auth: "subscription", status: "unknown", identity: verifiedIdentity };
-      const usage = await json("https://api.anthropic.com/api/oauth/usage", headers);
+      const usage = await (deps.claude ?? claudePlanUsage)(binary, options, email, orgId);
       return claudeUsage(usage, verifiedIdentity, model);
     } catch {
       // stderr and API bodies can contain credentials. Log neither.
@@ -259,6 +257,74 @@ export function createSubscriptionReader(
         : unknownCheck();
     }
   };
+}
+
+async function claudeAccount(env: NodeJS.ProcessEnv) {
+  const dir = env.CLAUDE_CONFIG_DIR || env.HOME || env.USERPROFILE || homedir();
+  return record(record(await readJson(join(dir, ".claude.json"))).oauthAccount);
+}
+
+// Independently installed plugins cannot import the daemon's built-in usage source.
+// Match its initialize/get_usage control protocol without submitting a prompt.
+async function claudePlanUsage(
+  binary: string,
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+  email: string,
+  orgId: string,
+): Promise<Record<string, unknown>> {
+  const env = { ...options.env };
+  delete env.NODE_OPTIONS;
+  const probe = exec(
+    binary,
+    [
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--no-session-persistence",
+      "--strict-mcp-config",
+      "--setting-sources",
+      "user",
+    ],
+    {
+      cwd: options.cwd,
+      env,
+      timeout: TIMEOUT,
+      killSignal: "SIGKILL",
+      maxBuffer: 2_000_000,
+      windowsHide: true,
+    },
+  );
+  // A missing binary or early exit also rejects the exec promise.
+  probe.child.stdin?.on("error", () => probe.child.kill());
+  probe.child.stdin?.end(
+    [{ subtype: "initialize" }, { subtype: "get_usage", skip_behaviors: true }]
+      .map(
+        (request) =>
+          JSON.stringify({ type: "control_request", request_id: request.subtype, request }) + "\n",
+      )
+      .join(""),
+  );
+  const { stdout } = await probe;
+  let initialized = false;
+  for (const line of stdout.split("\n")) {
+    if (!line.trim()) continue;
+    const frame = record(JSON.parse(line));
+    if (frame.type !== "control_response") continue;
+    const response = record(frame.response);
+    if (response.subtype !== "success") throw new Error("Claude control request failed");
+    const body = record(response.response);
+    if (response.request_id === "initialize") {
+      if (record(body.account).email !== email || body.stored_login_organization_uuid !== orgId)
+        throw new Error("Claude login changed");
+      initialized = true;
+    }
+    if (initialized && response.request_id === "get_usage" && body.rate_limits_available !== false)
+      return record(body.rate_limits);
+  }
+  throw new Error("Claude usage unavailable");
 }
 
 async function readJson(path: string): Promise<unknown> {

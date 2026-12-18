@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { PluginLifecycleEvents } from "@getpaseo/plugin/server";
+import type { TurnEnded } from "./resumer";
 import type { PaseoAgent } from "./paseo-types";
 import { CONTINUE_PROMPT, createResumer, type ResumerApi } from "./resumer";
 import { createJobStore } from "./store";
@@ -123,6 +123,24 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
         ...(state.nativeOrgId ? { orgId: state.changed ? "org-b" : "org-a" } : {}),
       });
     },
+    readClaudeAccount: async () => ({
+      accountUuid: "account-a",
+      emailAddress: "fixture@example.invalid",
+      organizationUuid: state.changed ? "org-b" : "org-a",
+    }),
+    claude: async () => {
+      state.usageFetches++;
+      if (state.outage) throw new Error("CLI unavailable");
+      const used = state.ready ? 0 : 100;
+      return {
+        five_hour: {
+          utilization: clock.getTime() >= Date.parse(SESSION) ? 0 : used,
+          resets_at: SESSION,
+        },
+        seven_day: { utilization: used, resets_at: WEEK },
+        seven_day_sonnet: { utilization: 100, resets_at: WEEK },
+      };
+    },
     fetch: async (url, options) => {
       state.fetches++;
       if (String(url).endsWith("/usage")) state.usageFetches++;
@@ -131,28 +149,15 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
       if (state.outage) return new Response("unavailable", { status: 503 });
       const used = state.ready ? 0 : 100;
       const sessionUsed = clock.getTime() >= Date.parse(SESSION) ? 0 : used;
-      let payload: unknown;
-      if (source === "codex") {
-        payload = {
-          account_id: state.changed ? "workspace-b" : "workspace-a",
-          plan_type: plan,
-          rate_limit: {
-            primary_window: { used_percent: sessionUsed, reset_at: epoch(SESSION) },
-            secondary_window: { used_percent: used, reset_at: epoch(WEEK) },
-          },
-        };
-      } else if (String(url).endsWith("/profile")) {
-        payload = {
-          account: { uuid: "account-a", email: "fixture@example.invalid" },
-          organization: { uuid: state.changed ? "org-b" : "org-a" },
-        };
-      } else {
-        payload = {
-          five_hour: { utilization: sessionUsed, resets_at: SESSION },
-          seven_day: { utilization: used, resets_at: WEEK },
-          seven_day_sonnet: { utilization: 100, resets_at: WEEK },
-        };
-      }
+      assert.equal(source, "codex");
+      const payload = {
+        account_id: state.changed ? "workspace-b" : "workspace-a",
+        plan_type: plan,
+        rate_limit: {
+          primary_window: { used_percent: sessionUsed, reset_at: epoch(SESSION) },
+          secondary_window: { used_percent: used, reset_at: epoch(WEEK) },
+        },
+      };
       return new Response(JSON.stringify(payload), { status: 200 });
     },
   });
@@ -161,12 +166,14 @@ async function harness(t: TestContext, source: UsageSource, plan: string) {
   const makeResumer = () =>
     createResumer({ store: createJobStore(storePath), now: () => clock, readSubscription: read });
   const resumer = makeResumer();
-  const event: PluginLifecycleEvents["agent.turn_ended"] = {
+  const event: TurnEnded = {
     agent: {
       id: agent.id,
       provider,
       workspaceId: null,
       parentAgentId: null,
+      background: false,
+      metadata: {},
       cwd: dir,
       title: null,
     },
@@ -441,6 +448,12 @@ test("Claude synthetic: an expired Pro token waits without refreshing credential
 test("Codex synthetic: native account selection disambiguates OPENAI_API_KEY and removes a job on API login", async (t) => {
   const h = await harness(t, "codex", "plus");
   h.resumer.rememberSession({
+    title: null,
+    background: false,
+    metadata: {},
+    labels: {},
+    tools: [],
+    mcpServers: {},
     agentId: h.agent.id,
     provider: h.agent.provider,
     cwd: h.agent.cwd,

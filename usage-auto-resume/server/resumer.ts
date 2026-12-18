@@ -177,7 +177,11 @@ function skipReason(job: ResumeJob, agent: PaseoAgent | null): string | null {
   if (job.model !== undefined && subscriptionModel(agent) !== job.model) return "model changed";
   if ((agent.lastUserMessageAt ?? null) !== job.baseline)
     return "a newer message reached the agent";
-  if (agent.activeTurn || (agent.status !== "idle" && agent.status !== "error")) {
+  // A collected runtime is closed but its saved agent is resumable by send().
+  if (
+    agent.activeTurn ||
+    (agent.status !== "idle" && agent.status !== "error" && agent.status !== "closed")
+  ) {
     return `agent is ${agent.status}`;
   }
   if (agent.pendingPermissions.length > 0 || agent.attentionReason === "permission") {
@@ -234,16 +238,22 @@ export function createResumer(options: {
     data: ResumeNoticeData,
   ): Promise<void> => {
     if (!api || !noticeId) return;
-    const timeline = api.agents.ref(agentId).timeline as {
-      append?: (item: {
-        type: "plugin";
-        id: string;
-        kind: string;
-        version: number;
-        data: ResumeNoticeData;
-      }) => Promise<unknown>;
-    };
-    if (typeof timeline.append !== "function") return;
+    const timeline = (
+      api.agents.ref(agentId) as
+        | {
+            timeline?: {
+              append?: (item: {
+                type: "plugin";
+                id: string;
+                kind: string;
+                version: number;
+                data: ResumeNoticeData;
+              }) => Promise<unknown>;
+            };
+          }
+        | undefined
+    )?.timeline;
+    if (typeof timeline?.append !== "function") return;
     try {
       await timeline.append({
         type: "plugin",
@@ -371,6 +381,14 @@ export function createResumer(options: {
     const timeline = event.timeline?.length
       ? [...event.timeline]
       : await timelineTail(api, agent.id);
+    const last = timeline.at(-1);
+    if (
+      event.outcome.kind === "completed" &&
+      last?.type === "plugin" &&
+      last.kind === RESUME_NOTICE_KIND &&
+      last.id === (await pendingClaudeNotification(api, agent.id, event.turnId))?.noticeId
+    )
+      return;
     if (await queues?.handled(agent.id, event.turnId, timeline)) return;
     const stop = detectLimitStop(event.outcome, timeline, observedAt);
     if (!stop) {
@@ -598,12 +616,28 @@ export function createResumer(options: {
     }
   }
 
-  /** A turn that starts while a job is pending was not started by this plugin. */
+  // Claude opens an autonomous turn for a subagent notification even when quota
+  // prevents it from producing any output. Defer cancellation until we see the result.
+  async function pendingClaudeNotification(
+    api: ResumerApi,
+    agentId: string,
+    turnId: string | null,
+  ): Promise<ResumeJob | null> {
+    if (!turnId?.startsWith("autonomous-turn-")) return null;
+    const job = (await store.list()).find((entry) => entry.agentId === agentId);
+    if (job?.state !== "pending" || job.provider !== "claude") return null;
+    const agent = await loadAgent(api, agentId);
+    return agent?.provider === job.provider && (agent.lastUserMessageAt ?? null) === job.baseline
+      ? job
+      : null;
+  }
+
   async function onTurnStarted(
     agentId: string,
     turnId: string | null = null,
     api: ResumerApi | null = paseo,
   ): Promise<void> {
+    if (api && (await pendingClaudeNotification(api, agentId, turnId))) return;
     if (api) await queues?.started(api, agentId, turnId);
     let canceled: ResumeJob | null = null;
     await store.update(agentId, (job) => {

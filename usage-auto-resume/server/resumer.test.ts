@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import type { PaseoAgent } from "@getpaseo/client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import type { PluginLifecycleEvents, PluginTurnOutcome } from "@getpaseo/plugin/server";
+import type { PluginTurnOutcome } from "@getpaseo/plugin/server";
 import {
   CONTINUE_PROMPT,
   createResumer,
+  type TurnEnded,
   type ResumeNotification,
   type ResumerApi,
 } from "./resumer";
@@ -268,12 +269,14 @@ function turnEnded(
   provider: string,
   outcome: PluginTurnOutcome,
   timeline: AgentTimelineItem[] = [{ type: "user_message", text: "Implement the feature" }],
-): PluginLifecycleEvents["agent.turn_ended"] {
+): TurnEnded {
   return {
     agent: {
       id: agentId,
       workspaceId: "wks",
       parentAgentId: null,
+      background: false,
+      metadata: {},
       provider,
       cwd: "/repo",
       title: null,
@@ -1835,6 +1838,12 @@ test("Business raw response goes through auth, exact-model reset, persisted rest
     { readSubscription },
   );
   resumer.rememberSession({
+    title: null,
+    background: false,
+    metadata: {},
+    labels: {},
+    tools: [],
+    mcpServers: {},
     agentId: "a1",
     workspaceId: null,
     provider: "codex",
@@ -2612,4 +2621,49 @@ test("missing or failing timeline.append never breaks scheduling or delivery, an
     assert.equal(legacy.sent.length, 1);
   }
   assert.equal(sent.length, 0);
+});
+
+test("Claude task notifications without new output preserve the pending continue", async () => {
+  const agents = new Map<string, Partial<PaseoAgent>>([["a1", { provider: "claude" }]]);
+  const tail: AgentTimelineItem[] = [];
+  const { api, notices, readSubscription } = fakePaseo(agents, { timelines: { a1: tail } });
+  const resumer = createResumer({ store, now: () => clock, readSubscription });
+  await resumer.attach(api);
+  await resumer.onTurnEnded(
+    turnEnded("a1", "claude", failed("You've hit your 5-hour limit · resets 9:20pm (UTC)")),
+    api,
+  );
+  const original = await store.list();
+  assert.equal(original.length, 1);
+  const { id, kind, version, data } = notices[0]!;
+  tail.push({ type: "plugin", pluginId: "usage-auto-resume", id, kind, version, data });
+  const turnId = "autonomous-turn-00000000-0000-4000-8000-000000000001-7";
+  await resumer.onTurnStarted("a1", turnId, api);
+  assert.deepEqual(await store.list(), original);
+  const completed = { ...turnEnded("a1", "claude", { kind: "completed" }, []), turnId };
+  await resumer.onTurnEnded(completed, api);
+  assert.deepEqual(await store.list(), original);
+  assert.equal(notices.length, 1);
+
+  const next = turnId + "1";
+  await resumer.onTurnStarted("a1", next, api);
+  tail.push({ type: "assistant_message", text: "Done." });
+  await resumer.onTurnEnded({ ...completed, turnId: next }, api);
+  assert.deepEqual(await store.list(), []);
+  assert.equal(notices.at(-1)?.data.status, "canceled");
+});
+
+test("a newer user message still cancels a Claude reservation on autonomous start", async () => {
+  const agents = new Map<string, Partial<PaseoAgent>>([["a1", { provider: "claude" }]]);
+  const { api, notices, readSubscription } = fakePaseo(agents);
+  const resumer = createResumer({ store, now: () => clock, readSubscription });
+  await resumer.attach(api);
+  await resumer.onTurnEnded(
+    turnEnded("a1", "claude", failed("You've hit your 5-hour limit · resets 9:20pm (UTC)")),
+    api,
+  );
+  agents.set("a1", { provider: "claude", lastUserMessageAt: clock.toISOString() });
+  await resumer.onTurnStarted("a1", "autonomous-turn-2", api);
+  assert.deepEqual(await store.list(), []);
+  assert.equal(notices.at(-1)?.data.status, "canceled");
 });

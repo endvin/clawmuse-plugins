@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { PluginLifecycleEvents } from "@getpaseo/plugin/server";
+import type { TurnEnded } from "./resumer";
 import type { PaseoAgent } from "./paseo-types";
 import { CONTINUE_PROMPT, createResumer, type ResumerApi } from "./resumer";
 import { createSubscriptionReader } from "./subscription";
@@ -50,6 +50,17 @@ if (args.join(' ') === 'auth status --json') {
   process.stdout.write(JSON.stringify({loggedIn:!s.authFailure, authMethod:s.authFailure?null:s.api?'api_key':'claude.ai',
     apiProvider:s.api?'thirdParty':'firstParty', subscriptionType:s.plan,
     email:'fixture@example.invalid', orgId:s.authFailure?null:s.orgId}));
+} else if (args[0] === '-p' && args.includes('--no-session-persistence')) {
+  require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+    const m = JSON.parse(line), s = state();
+    const command = m.request.subtype;
+    log({command});
+    if (m.type !== 'control_request' || (command !== 'initialize' && (command !== 'get_usage' || !m.request.skip_behaviors))) process.exit(42);
+    const response = command === 'initialize'
+      ? {account:{email:'fixture@example.invalid'},stored_login_organization_uuid:s.switchedDuringProbe?'other':s.orgId}
+      : {rate_limits_available: !s.outage, rate_limits: s.usage};
+    process.stdout.write(JSON.stringify({type:'control_response', response:{request_id:m.request_id,subtype:'success',response}})+'\n');
+  });
 } else if (args.join(' ') === 'app-server --stdio') {
   require('node:readline').createInterface({input:process.stdin}).on('line', line => {
     const m = JSON.parse(line); if (m.id === undefined) return;
@@ -82,6 +93,7 @@ async function scenario(t: TestContext, profile: Profile, limit: "five" | "week"
     orgId: "org-a",
     api: false,
     authFailure: false,
+    switchedDuringProbe: false,
     available: false,
     outage: false,
     holdWeekly: false,
@@ -89,7 +101,31 @@ async function scenario(t: TestContext, profile: Profile, limit: "five" | "week"
     exactModel: false,
     sessionRenewed: false,
   };
-  const saveNative = () => writeFile(stateFile, JSON.stringify(state));
+  const saveNative = async () => {
+    const other = model.includes("opus") ? "sonnet" : "opus";
+    const usage = {
+      five_hour: {
+        utilization: !state.available && !state.sessionRenewed && limit === "five" ? 100 : 10,
+        resets_at: iso(FIVE),
+      },
+      seven_day: {
+        utilization: !state.available && (limit === "week" || state.holdWeekly) ? 100 : 20,
+        resets_at: iso(WEEK),
+      },
+      [`seven_day_${other}`]: { utilization: 100, resets_at: iso(WEEK) },
+    };
+    await writeFile(stateFile, JSON.stringify({ ...state, usage }));
+    await writeFile(
+      join(home, ".claude.json"),
+      JSON.stringify({
+        oauthAccount: {
+          accountUuid: "account-a",
+          emailAddress: "fixture@example.invalid",
+          organizationUuid: state.orgId,
+        },
+      }),
+    );
+  };
   const credentials = () =>
     JSON.stringify(
       source === "codex"
@@ -226,14 +262,7 @@ async function scenario(t: TestContext, profile: Profile, limit: "five" | "week"
     }),
     fetch: async (url, options) => {
       const address = String(url);
-      assert.ok(
-        [
-          "https://chatgpt.com/backend-api/wham/usage",
-          "https://api.anthropic.com/api/oauth/profile",
-          "https://api.anthropic.com/api/oauth/usage",
-        ].includes(address),
-        "no unexpected network request",
-      );
+      assert.equal(address, "https://chatgpt.com/backend-api/wham/usage");
       assert.equal(
         (options?.headers as Record<string, string>).Authorization,
         "Bearer fixture-token",
@@ -241,39 +270,26 @@ async function scenario(t: TestContext, profile: Profile, limit: "five" | "week"
       assert.equal(options?.redirect, "error");
       requests.push(address);
       if (state.outage) return new Response("fixture outage", { status: 503 });
-      if (address.endsWith("/profile"))
-        return Response.json({
-          account: { uuid: "account-a", email: "fixture@example.invalid" },
-          organization: { uuid: state.orgId },
-        });
       const primary = !state.available && !state.sessionRenewed && limit === "five" ? 100 : 10;
       const weekly = !state.available && (limit === "week" || state.holdWeekly) ? 100 : 20;
-      if (source === "codex") {
-        assert.equal(
-          (options?.headers as Record<string, string>)["ChatGPT-Account-Id"],
-          state.accountId,
-        );
-        return Response.json({
-          account_id: state.accountId,
-          plan_type: plan,
-          credits: { has_credits: false },
-          rate_limit_reached_type: {
-            type: plan === "business" ? "workspace_member_credits_depleted" : "usage_limit_reached",
-          },
-          rate_limit: {
-            primary_window: { used_percent: primary, reset_at: FIVE / 1000 },
-            secondary_window: { used_percent: weekly, reset_at: WEEK / 1000 },
-          },
-          ...(state.exactModel
-            ? { model_usage: { [model]: { available: state.available, available_at: iso(reset) } } }
-            : {}),
-        });
-      }
-      const other = model.includes("opus") ? "sonnet" : "opus";
+      assert.equal(
+        (options?.headers as Record<string, string>)["ChatGPT-Account-Id"],
+        state.accountId,
+      );
       return Response.json({
-        five_hour: { utilization: primary, resets_at: iso(FIVE) },
-        seven_day: { utilization: weekly, resets_at: iso(WEEK) },
-        [`seven_day_${other}`]: { utilization: 100, resets_at: iso(WEEK) },
+        account_id: state.accountId,
+        plan_type: plan,
+        credits: { has_credits: false },
+        rate_limit_reached_type: {
+          type: plan === "business" ? "workspace_member_credits_depleted" : "usage_limit_reached",
+        },
+        rate_limit: {
+          primary_window: { used_percent: primary, reset_at: FIVE / 1000 },
+          secondary_window: { used_percent: weekly, reset_at: WEEK / 1000 },
+        },
+        ...(state.exactModel
+          ? { model_usage: { [model]: { available: state.available, available_at: iso(reset) } } }
+          : {}),
       });
     },
   });
@@ -287,7 +303,7 @@ async function scenario(t: TestContext, profile: Profile, limit: "five" | "week"
       readSubscription,
     });
   const resumer = make();
-  const event = (message: string): PluginLifecycleEvents["agent.turn_ended"] => ({
+  const event = (message: string): TurnEnded => ({
     agent: {
       id: agent.id,
       provider,
@@ -295,6 +311,8 @@ async function scenario(t: TestContext, profile: Profile, limit: "five" | "week"
       title: agent.title,
       workspaceId: null,
       parentAgentId: null,
+      background: false,
+      metadata: {},
     },
     turnId: "fixture-turn",
     outcome:
@@ -415,11 +433,13 @@ for (const profile of profiles.filter((profile) => profile.source !== "antigravi
       assert.equal(h.usageReads(), 0);
       h.state.sessionRenewed = true;
       h.state.holdWeekly = true;
+      await h.saveNative();
       h.setTime(FIVE + 2 * MINUTE);
       await h.resumer.tick();
       assert.deepEqual(h.sent, []);
       assert.equal((await h.store.list())[0]?.dueAt, iso(WEEK + 2 * MINUTE));
       h.state.available = true;
+      await h.saveNative();
       h.setTime(WEEK + 2 * MINUTE);
       await h.make().attach(h.api);
       assert.equal(h.sent.length, 1);
@@ -496,11 +516,13 @@ for (const profile of profiles)
           assert.equal(waitingLabel(tr, waiting[0]!), "Waiting for usage verification");
           assert.equal(summaryLabels(tr, waiting).title, "1 agent waiting for verification");
           h.state.outage = true;
+          await h.saveNative();
           h.setTime(h.reset + 17 * MINUTE);
           await restarted.tick();
           assert.deepEqual(h.sent, [], "503 cannot authorize a continue");
           h.state.outage = false;
           h.state.available = true;
+          await h.saveNative();
           h.setTime(h.reset + 32 * MINUTE);
         }
         await restarted.tick();
@@ -519,6 +541,10 @@ for (const profile of profiles)
             .split("\n")
             .map((line) => JSON.parse(line));
           assert.ok(calls.length > 0);
+          if (profile.source === "claude") {
+            assert.deepEqual(h.requests, []);
+            assert.ok(calls.some((c) => c.command === "get_usage"));
+          }
           if (profile.source === "codex")
             for (const call of calls.filter((c) => c.command === "account/read"))
               assert.equal(call.params.refreshToken, false);
@@ -589,7 +615,10 @@ for (const profile of profiles) {
       );
       assert.equal((await h.store.list())[0]?.enabled, true, "editing re-enables the reservation");
       const restarted = h.make();
+      // The idle runtime was collected during the wait. The saved agent remains.
+      h.agent.status = "closed";
       h.state.available = true;
+      await h.saveNative();
       h.setTime(h.reset + 2 * MINUTE);
       await restarted.attach(h.api);
       assert.deepEqual(h.sent, []);
@@ -613,3 +642,20 @@ for (const profile of profiles) {
     },
   );
 }
+
+test(
+  "Claude refuses fresh quota from an organization switched during the CLI probe",
+  platformOptions(profiles[3]),
+  async (t) => {
+    const h = await scenario(t, profiles[3], "five");
+    await h.stop();
+    h.state.switchedDuringProbe = true;
+    h.state.available = true;
+    await h.saveNative();
+    h.setTime(h.reset + 2 * MINUTE);
+    await h.make().attach(h.api);
+    assert.deepEqual(h.sent, []);
+    assert.equal((await h.store.list())[0]?.waiting, "usage");
+    assert.deepEqual(h.requests, []);
+  },
+);

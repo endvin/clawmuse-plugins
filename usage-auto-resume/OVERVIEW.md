@@ -14,8 +14,8 @@ Claude on macOS reads the selected profile’s Keychain or fallback credential f
 
 ## Data and limits
 
-The plugin reads agent state, recent notices, provider configuration and CLI credentials. Account/usage requests use OAuth tokens without refreshing them; tokens are never saved in jobs or logged. Reservations are stored locally. Resume prompts reach the existing agent's provider through Paseo.
+The plugin reads agent state, recent notices, provider configuration and CLI credentials. Claude quota checks use the local CLI. Codex account requests use OAuth tokens. Tokens are never saved in jobs or logged. Reservations are stored locally. Resume prompts reach the existing agent's provider through Paseo.
 
-New messages, active turns, closed or archived agents and pending permissions cancel resumes. Unverified Codex/Claude authentication or usage waits. Reservations survive restarts; checks need a lifecycle event or Auto Resume request to reconnect the API. Subagent continuation depends on the parent's tools.
+New messages, active turns, archived agents and pending permissions cancel resumes. Unverified Codex/Claude authentication or usage waits. Reservations survive restarts; checks need a lifecycle event or Auto Resume request to reconnect the API. Subagent continuation depends on the parent's tools.
 
 ClawMuse adds a durable text queue: save follow-ups while quota is exhausted; the existing continue prompt completes first, then queued messages run one turn at a time. Manage the queue from the composer or Auto Resume.

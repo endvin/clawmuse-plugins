@@ -32,7 +32,7 @@ clawmuse plugin add clawmuse/usage-auto-resume
 2. Continue using your agents as usual. When a supported agent hits its limit, a resume reservation or verification wait appears automatically.
 3. Keep the daemon host awake and running. A reset time in the notice is scheduled with a two-minute buffer without an initial usage lookup. Without a stated time, Codex and Claude look up the account/model usage to choose the schedule. Both require fresh account and usage checks before sending.
 
-A verification wait shows the **next check time**, not a promised resume. If you send another message or the agent is running, closed, archived or awaiting permission, the pending resume is canceled.
+A verification wait shows the **next check time**, not a promised resume. If you send another message or the agent is running, archived or awaiting permission, the pending resume is canceled.
 
 ## Queue follow-up messages
 
@@ -67,7 +67,7 @@ All supported providers start on, including newly added ones. Turning a provider
 
 ## Data and operating limits
 
-The plugin reads agent state, recent limit notices, provider configuration and CLI credentials. Codex and Claude checks contact their providers' account/usage endpoints without model turns. Tokens are never saved in jobs or logged. Resume prompts go through Paseo to the existing agent and its provider; reservations are stored locally.
+The plugin reads agent state, recent limit notices, provider configuration and CLI credentials. Claude uses the local CLI’s `get_usage` control request. Codex checks its account usage endpoint. Neither check sends a model prompt. Tokens are never saved in jobs or logged. Resume prompts go through Paseo to the existing agent and its provider; reservations are stored locally.
 
 After a restart, checks resume once a lifecycle event or opening Auto Resume supplies the Paseo API. Unreadable authentication or usage keeps Codex/Claude in verification wait. Subagent continuation depends on the parent agent's tools.
 

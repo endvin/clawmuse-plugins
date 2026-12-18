@@ -100,10 +100,9 @@ export default function contribute(server: PluginServerContext) {
     }),
     server.on("agent.permission_requested", (_event, { paseo }) => void resumer.attach(paseo)),
     server.on("agent.created", (_event, { paseo }) => void resumer.attach(paseo)),
-    server.on("agent.closed", (event, { paseo }) => {
-      void resumer.attach(paseo);
-      void resumer.forget(event.agent.id).catch(report);
-    }),
+    // Idle runtime collection also emits closed. Preserve the reservation until
+    // the due-time refresh can check the persisted agent, or archive cancels it.
+    server.on("agent.closed", (_event, { paseo }) => void resumer.attach(paseo)),
   ];
   // Opening the screen also hands over the API, so a restart never waits on agent activity alone.
   server.handle(listScheduledRpc, async (_input, { paseo }) => {
