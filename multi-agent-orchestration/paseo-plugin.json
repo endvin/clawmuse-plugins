@@ -1,0 +1,8 @@
+{
+  "id": "clawmuse-multi-agent-orchestration",
+  "name": "多智能体编排 (Multi-Agent Orchestration)",
+  "description": "在项目会话中输入 /topology 打开任务面板，派发并行任务、查看进度和处理审批。",
+  "requirements": {
+    "paseo": ">=1.5.0-beta.2"
+  }
+}
