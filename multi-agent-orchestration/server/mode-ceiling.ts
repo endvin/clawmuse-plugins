@@ -1,4 +1,4 @@
-import type { PaseoAgentPermissionResponse } from "@getpaseo/client";
+import type { PluginHookEvents } from "@getpaseo/plugin/server";
 
 /**
  * Runtime mode ceiling & read-only permission gate.
@@ -79,6 +79,6 @@ export function resolveChildModeWithinCeiling(input: {
 
 // A provider can ask for sandbox escape even for apparently benign commands.
 // Never infer permission from a tool name or shell text.
-export function evaluateReadOnlyWorkerPermission(): PaseoAgentPermissionResponse {
+export function evaluateReadOnlyWorkerPermission(): PluginHookEvents["agent.permission.after"]["resolution"] {
   return { behavior: "deny", message: "Read-only review cannot grant additional permissions." };
 }

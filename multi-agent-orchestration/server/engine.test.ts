@@ -2,12 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PluginHookContext } from "@getpaseo/plugin/server";
 import { createOrchestrationEngine } from "./engine.js";
 import { OrchestrationStore } from "./store.js";
 import { collectTargetMentions, parseDirectFanoutPrompt } from "../shared/mentions.js";
 import { orchRunTimelineCardSchema } from "../shared/contracts.js";
 import { resolveChildModeWithinCeiling } from "./mode-ceiling.js";
+
+type PaseoApi = PluginHookContext["paseo"];
 
 const roots: string[] = [];
 afterEach(async () => {

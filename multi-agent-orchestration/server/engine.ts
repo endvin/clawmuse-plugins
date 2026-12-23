@@ -1,6 +1,6 @@
-import type { PaseoAgentPermissionResponse, PaseoApi } from "@getpaseo/client";
 import type {
   AgentToolDefinition,
+  PluginHookContext,
   PluginHookEvents,
   PluginHookRequests,
   PluginNotifications,
@@ -40,6 +40,9 @@ import {
 import { IdempotentReceiptLedger, withReceiptNext } from "./receipts.js";
 import { createOpaqueId, OrchestrationStore } from "./store.js";
 import { buildCoordinatorTools, buildWorkerTools } from "./tools.js";
+
+type PaseoApi = PluginHookContext["paseo"];
+type PaseoAgentPermissionResponse = PluginHookEvents["agent.permission.after"]["resolution"];
 
 const PREFERRED_PROVIDERS = [
   "codex",
