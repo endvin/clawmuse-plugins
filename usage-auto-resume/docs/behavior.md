@@ -56,7 +56,7 @@ Settings are per daemon. Hosts upgrading from the earlier one-ID-per-CLI setting
 
 ## Restarts and missed stops
 
-Reservations survive daemon and plugin restarts. Paseo supplies its plugin API inside lifecycle hooks and screen requests, so due-job checks wait until one of these connects it after startup. Opening **Auto Resume** supplies that API. A connected daemon continues checking without keeping the app open; the daemon host must stay running and awake.
+Reservations survive daemon and plugin restarts. On hosts with a dedicated plugin connection, checks start when the plugin loads and continue after you close the app. Older hosts supply the connection at the first agent event or when you open **Auto Resume**. Keep the daemon host running and awake.
 
 The startup scan searches up to 200 idle/error agents active in the preceding 12 hours for missed limit stops. Existing persisted reservations can wait longer, including for weekly resets. Codex and Antigravity recovery checks error notices; Claude also checks recent timeline notices.
 
@@ -85,7 +85,7 @@ The default Paseo home is `~/.paseo`. Settings and jobs are separate from plugin
 | Waiting for account verification                     | The CLI authentication could not be confirmed. Check the CLI login and configured launcher. On macOS, check that the daemon's user can access the selected profile's Keychain item or its fallback file and that the login is unexpired. |
 | Waiting for usage verification                       | Usage is unreadable, unrecognized or still exhausted without a usable future reset. The displayed time is the next check; time passing alone does not authorize a continue.                                                              |
 | Reservation disappeared                              | It may have been sent, skipped, canceled by agent activity/settings, or reached its retry bound. Check the conversation and daemon log.                                                                                                  |
-| Saved jobs are not checked after restart             | Open Auto Resume or let a lifecycle event reconnect the Paseo API.                                                                                                                                                                       |
+| Saved jobs are not checked after restart             | Check the plugin status and daemon log. On older hosts, open Auto Resume to start checks.                                                                                                                                                |
 | Reservation canceled after changing account or model | Codex/Claude reservations are tied to the original identity. A subsequent detected limit stop can create a new one.                                                                                                                      |
 
 Plugin log lines use the `[usage-auto-resume]` prefix in the daemon log.

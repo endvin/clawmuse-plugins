@@ -192,8 +192,7 @@ function skipReason(job: ResumeJob, agent: PaseoAgent | null): string | null {
 
 /**
  * Detects usage-limit stops, keeps one durable resume job per agent, and continues the same
- * agent once its limit resets. Paseo hands plugins an API only inside hooks and RPCs, so the
- * tick waits until a hook has attached it.
+ * agent once its limit resets.
  */
 export function createResumer(options: {
   store: JobStore;
@@ -202,6 +201,8 @@ export function createResumer(options: {
   /** Null means unreadable settings: wait instead of enabling the public defaults. */
   readSettings?: () => Promise<ProviderSettings | null>;
   readSubscription?: SubscriptionReader;
+  /** Hosts with caller-scoped RPCs provide this plugin client for background work. */
+  service?: ResumerApi;
   /** Invoked whenever scheduled jobs change so live subscribers can push fresh state. */
   onJobsChanged?: () => void;
   /** Optional host notification sink for live limit schedules and terminal failures. */
@@ -968,14 +969,15 @@ export function createResumer(options: {
     }
   }
 
-  /** Called from every hook; the first one after a start scans for missed stops and runs due jobs. */
+  // Scoped clients disconnect when the RPC returns. Only older hosts share the same
+  // long-lived client across handlers and omit it from the server context.
   function attach(api: ResumerApi): Promise<void> {
-    const first = paseo === null;
-    paseo = api;
-    if (!first) return attaching ?? Promise.resolve();
+    const background = options.service ?? api;
+    paseo = background;
+    if (attaching) return attaching;
     attaching = recover()
       .then(reconcileProviders)
-      .then(() => scan(api))
+      .then(() => scan(background))
       .catch((error) => console.error("[usage-auto-resume] startup scan failed", String(error)))
       .then(tick);
     return attaching;
@@ -1139,6 +1141,7 @@ export function createResumer(options: {
 
   return {
     rememberSession,
+    start: () => (options.service ? attach(options.service) : recover()),
     attach,
     onTurnEnded: (event: TurnEnded, api: ResumerApi) =>
       withAgent(event.agent.id, () => onTurnEnded(event, api)),

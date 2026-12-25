@@ -3,6 +3,7 @@ import { discoverProviders } from "./server/providers";
 import { createResumer } from "./server/resumer";
 import { createJobStore } from "./server/store";
 import { createQueueStore } from "./server/queue-store";
+import type { PaseoApi } from "./server/paseo-types";
 import {
   addQueuedMessageRpc,
   listProvidersRpc,
@@ -21,7 +22,7 @@ import { providerSettings } from "./shared/settings";
 
 const TICK_MS = 30_000;
 
-export default function contribute(server: PluginServerContext) {
+export default function contribute(server: PluginServerContext & { readonly paseo?: PaseoApi }) {
   const settings = server.registerSettings(providerSettings);
   const watchers = new Set<{
     push: (event: { jobs: ScheduledJob[] }) => Promise<void>;
@@ -54,6 +55,7 @@ export default function contribute(server: PluginServerContext) {
   const resumer = createResumer({
     store: createJobStore(),
     queueStore: createQueueStore(),
+    service: server.paseo,
     readSettings: async () => {
       const current = await settings.read();
       if (current.status === "ready") return current.values;
@@ -80,7 +82,7 @@ export default function contribute(server: PluginServerContext) {
   });
   const report = (error: unknown) =>
     console.error("[usage-auto-resume] hook failed", String(error));
-  void resumer.recover().catch(report);
+  void resumer.start().catch(report);
 
   // Hooks return at once: detection reads the agent and usage, which must not hold up the daemon.
   const stops = [
@@ -104,7 +106,7 @@ export default function contribute(server: PluginServerContext) {
     // the due-time refresh can check the persisted agent, or archive cancels it.
     server.on("agent.closed", (_event, { paseo }) => void resumer.attach(paseo)),
   ];
-  // Opening the screen also hands over the API, so a restart never waits on agent activity alone.
+  // On older hosts, opening the screen can start checks before the first hook.
   server.handle(listScheduledRpc, async (_input, { paseo }) => {
     void resumer.attach(paseo);
     return { jobs: await resumer.listScheduled(paseo) };

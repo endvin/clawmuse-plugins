@@ -662,12 +662,51 @@ test("the schedule survives a restart and runs once a hook supplies the API", as
     now: () => clock,
     readSubscription: first.readSubscription,
   });
-  await restarted.recover();
+  await restarted.start();
   await restarted.tick();
   assert.deepEqual(first.sent, [], "no API before a hook");
 
   await restarted.attach(first.api);
   assert.deepEqual(first.sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+});
+
+test("a plugin client resumes an overdue job on startup without hooks or screen requests", async () => {
+  const first = await setup({ a1: { provider: "codex" } });
+  await first.resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), first.api);
+  advance(5 * 60 * MINUTE);
+  const restarted = createResumer({
+    store: createJobStore(join(dir, "jobs.json")),
+    now: () => clock,
+    readSubscription: first.readSubscription,
+    service: first.api,
+  });
+  await restarted.start();
+  assert.deepEqual(first.sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+});
+
+test("a caller-scoped API never replaces the plugin's own client for background checks", async () => {
+  const own = fakePaseo(new Map([["a1", { provider: "codex" }]]));
+  const resumer = createResumer({
+    store,
+    now: () => clock,
+    readSubscription: own.readSubscription,
+    service: own.api,
+  });
+  await resumer.start();
+  await resumer.onTurnEnded(turnEnded("a1", "codex", failed(CODEX_LIMIT)), own.api);
+
+  advance(5 * 60 * MINUTE);
+  const caller = fakePaseo(new Map());
+  await resumer.attach(caller.api);
+  caller.api.config.get = async () => {
+    throw new Error("Transport not connected");
+  };
+  await resumer.tick();
+  await resumer.tick();
+
+  assert.equal(own.listCalls.length, 1);
+  assert.deepEqual(own.sent, [{ agentId: "a1", text: CONTINUE_PROMPT }]);
+  assert.equal((await store.list())[0]?.state, "sent");
 });
 
 test("a continue that hits the limit again is rescheduled, a normal turn clears the job", async () => {

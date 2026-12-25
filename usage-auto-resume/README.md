@@ -44,7 +44,7 @@ See [behavior](docs/behavior.md) for pauses, uncertain deliveries, and recovery.
 
 Paseo refuses to install over an existing plugin id. Before switching sources, back up the installed source directory, `$PASEO_HOME/plugin-data/usage-auto-resume/` and `$PASEO_HOME/plugin-settings/usage-auto-resume/`. Disable the old plugin, remove its registration, restore the saved provider-settings directory, then install the official ClawMuse listing with the same `usage-auto-resume` id. Removing a managed installation deletes its downloaded source and provider settings; the source backup is also your rollback path. Resume jobs and accepted messages remain in `plugin-data`.
 
-Do not restart the daemon for this source switch. After installing, open **Auto Resume** to reconnect the plugin API and restart due checks.
+You can switch sources without restarting the daemon. Open **Auto Resume** to review the saved reservations.
 
 ## Adjust a resume
 
@@ -69,7 +69,7 @@ All supported providers start on, including newly added ones. Turning a provider
 
 The plugin reads agent state, recent limit notices, provider configuration and CLI credentials. Claude uses the local CLI’s `get_usage` control request. Codex checks its account usage endpoint. Neither check sends a model prompt. Tokens are never saved in jobs or logged. Resume prompts go through Paseo to the existing agent and its provider; reservations are stored locally.
 
-After a restart, checks resume once a lifecycle event or opening Auto Resume supplies the Paseo API. Unreadable authentication or usage keeps Codex/Claude in verification wait. Subagent continuation depends on the parent agent's tools.
+Checks start when the plugin loads on hosts that provide a dedicated plugin connection. Older hosts wait for an agent event or for you to open Auto Resume. Unreadable authentication or usage keeps Codex/Claude in verification wait. Subagent continuation depends on the parent agent's tools.
 
 See [behavior, data access and troubleshooting](docs/behavior.md) for retry rules, storage paths and other limits, or [development](docs/development.md) to contribute. Provider expansion and handoff ideas are tracked in [#3](https://github.com/babo-jeonguk/paseo-usage-auto-resume/issues/3) and [#4](https://github.com/babo-jeonguk/paseo-usage-auto-resume/issues/4).
 
